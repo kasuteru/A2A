@@ -191,7 +191,7 @@ Similar to Send Message but with real-time streaming of updates during processin
 
 - [`Stream Response`](#323-stream-response) object containing:
     - Initial response: [`Task`](#411-task) object OR [`Message`](#414-message) object
-    - Subsequent events following a `Task` MAY include stream of [`TaskStatusUpdateEvent`](#421-taskstatusupdateevent), [`TaskArtifactUpdateEvent`](#422-taskartifactupdateevent), and [`TaskMessageUpdateEvent`](#423-taskmessageupdateevent) objects
+    - Subsequent events following a `Task` MAY include stream of [`TaskStatusUpdateEvent`](#421-taskstatusupdateevent), [`TaskArtifactUpdateEvent`](#422-taskartifactupdateevent), [`TaskMessageUpdateEvent`](#423-taskmessageupdateevent), and [`TaskExtensionEvent`](#425-taskextensionevent) objects
 - Final completion indicator
 
 **Errors:**
@@ -207,7 +207,7 @@ The operation MUST establish a streaming connection for real-time updates. The s
 
 1. **Message-only stream:** If the agent returns a [`Message`](#414-message), the stream MUST contain exactly one `Message` object and then close immediately. No task tracking or updates are provided.
 
-2. **Task lifecycle stream:** If the agent returns a [`Task`](#411-task), the stream MUST begin with the Task object, followed by zero or more [`TaskStatusUpdateEvent`](#421-taskstatusupdateevent), [`TaskArtifactUpdateEvent`](#422-taskartifactupdateevent), or [`TaskMessageUpdateEvent`](#423-taskmessageupdateevent) objects. The stream MUST close when the task reaches a terminal state (`TASK_STATE_COMPLETED`, `TASK_STATE_FAILED`, `TASK_STATE_CANCELED`, `TASK_STATE_REJECTED`). A non-terminal state, including an interrupted state (`TASK_STATE_INPUT_REQUIRED`, `TASK_STATE_AUTH_REQUIRED`), SHOULD NOT by itself close the stream.
+2. **Task lifecycle stream:** If the agent returns a [`Task`](#411-task), the stream MUST begin with the Task object, followed by zero or more [`TaskStatusUpdateEvent`](#421-taskstatusupdateevent), [`TaskArtifactUpdateEvent`](#422-taskartifactupdateevent), [`TaskMessageUpdateEvent`](#423-taskmessageupdateevent), or [`TaskExtensionEvent`](#425-taskextensionevent) objects. The stream MUST close when the task reaches a terminal state (`TASK_STATE_COMPLETED`, `TASK_STATE_FAILED`, `TASK_STATE_CANCELED`, `TASK_STATE_REJECTED`). A non-terminal state, including an interrupted state (`TASK_STATE_INPUT_REQUIRED`, `TASK_STATE_AUTH_REQUIRED`), SHOULD NOT by itself close the stream.
 
 The agent MAY return a `Task` for complex processing with status/artifact updates or MAY return a `Message` for direct streaming responses without task overhead. The implementation MUST provide immediate feedback on progress and intermediate results.
 
@@ -302,7 +302,7 @@ Establishes a streaming connection to receive updates for an existing task.
 
 - [`Stream Response`](#323-stream-response) object containing:
     - Initial response: [`Task`](#411-task) object with current state (always sent when `lastSeenGeneration` is unset, and MAY also be sent when `lastSeenGeneration` is set)
-    - Stream of [`TaskStatusUpdateEvent`](#421-taskstatusupdateevent), [`TaskArtifactUpdateEvent`](#422-taskartifactupdateevent), and [`TaskMessageUpdateEvent`](#423-taskmessageupdateevent) objects
+    - Stream of [`TaskStatusUpdateEvent`](#421-taskstatusupdateevent), [`TaskArtifactUpdateEvent`](#422-taskartifactupdateevent), [`TaskMessageUpdateEvent`](#423-taskmessageupdateevent), and [`TaskExtensionEvent`](#425-taskextensionevent) objects
 
 **Errors:**
 
@@ -878,11 +878,21 @@ When multiple streams are active for a task:
 - Closing one stream MUST NOT affect other active streams for the same task
 - The task lifecycle is independent of any individual stream's lifecycle
 
+The first two rules do not apply to [`TaskExtensionEvent`](#425-taskextensionevent), which is sent only to streams whose request activated the extension (see *Transient Extension Events* below).
+
 This capability enables scenarios such as:
 
 - Multiple team members monitoring the same long-running task
 - A client reconnecting to a task after a network interruption by opening a new stream
 - Different applications or dashboards displaying real-time updates for the same task
+
+**Transient Extension Events:**
+
+An [extension](#46-extensions) can define data that is useful while a task runs but is not part of its record. An agent sends such data as a [`TaskExtensionEvent`](#425-taskextensionevent):
+
+- It **MUST NOT** mutate task state, **MUST NOT** be appended to `Task.timeline`, and **MUST NOT** advance `Task.generation`. It carries no `generation`, so a client that skips it observes no gap.
+- An agent **MUST** send it only on streams whose request activated the extension named in `extensionUri`, and, on a stream that opens with a `Task`, only after that `Task`. It **MUST NOT** be delivered to push notification webhooks.
+- Delivery is at most once. An agent **MAY** drop these events, for example under load, and is not required to replay them when a client reconnects. An extension **MUST NOT** use them for anything a client needs in order to interpret the task or its result.
 
 #### 3.5.3. Push Notification Delivery
 
@@ -1041,6 +1051,14 @@ See [Task Timeline Semantics](#328-task-timeline-semantics).
 
 See [Send Live Message](#3112-send-live-message).
 
+<a id="TaskExtensionEvent"></a>
+
+#### 4.2.5. TaskExtensionEvent
+
+{{ proto_to_table("TaskExtensionEvent") }}
+
+See [Streaming Event Delivery](#352-streaming-event-delivery).
+
 ### 4.3. Push Notification Objects
 
 <a id="TaskPushNotificationConfig"></a>
@@ -1057,7 +1075,7 @@ See [Send Live Message](#3112-send-live-message).
 
 #### 4.3.3. Push Notification Payload
 
-When a task update occurs, the agent sends an HTTP POST request to the configured webhook URL. The payload uses the same [`StreamResponse`](#323-stream-response) format as streaming operations, allowing push notifications to deliver the same event types as real-time streams.
+When a task update occurs, the agent sends an HTTP POST request to the configured webhook URL. The payload uses the same [`StreamResponse`](#323-stream-response) format as streaming operations, allowing push notifications to deliver the same event types as real-time streams, except for [`TaskExtensionEvent`](#425-taskextensionevent), which is never sent to webhooks.
 
 **Request Format:**
 
@@ -1345,6 +1363,27 @@ Artifacts can include extension data to provide strongly typed context or metada
           "relevantText": "Global temperatures have risen by 1.1°C"
         }
       ]
+    }
+  }
+}
+```
+
+**Stream Extensions:**
+
+Extensions can send transient data on a task's stream with [`TaskExtensionEvent`](#425-taskextensionevent), without adding to the task's record.
+
+*Example: A progress extension reporting a step on a stream:*
+
+```json
+{
+  "extensionEvent": {
+    "taskId": "task-123",
+    "contextId": "context-456",
+    "extensionUri": "https://example.com/extensions/progress/v1",
+    "data": {
+      "step": "Comparing sources",
+      "completed": 3,
+      "total": 8
     }
   }
 }

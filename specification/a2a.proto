@@ -1030,6 +1030,9 @@ message StreamResponse {
     TaskMessageUpdateEvent message_update = 5;
     // A non-fatal rejection of a single client request on the uplink.
     StreamError error = 6;
+    // Transient data defined by an extension. Sent only on streams whose request
+    // activated that extension.
+    TaskExtensionEvent extension_event = 7;
   }
 }
 
@@ -1056,6 +1059,24 @@ message StreamError {
   string reference_id = 4;
   // Optional. Metadata associated with the rejection.
   google.protobuf.Struct metadata = 5;
+}
+
+// Transient, extension-defined data about a running task, sent on a stream. It
+// does not mutate task state: it is never recorded in `Task.timeline`,
+// `Task.history`, `Task.artifacts` or `Task.metadata`, and never increments
+// `Task.generation`, which is why it carries no `generation` of its own. It is
+// delivered at most once, only to streams whose request activated the extension,
+// and never to push notification webhooks. Data that must survive a disconnect
+// belongs in the task, not here.
+message TaskExtensionEvent {
+  // The ID of the task that the event relates to.
+  string task_id = 1 [(google.api.field_behavior) = REQUIRED];
+  // The ID of the context that the task belongs to.
+  string context_id = 2 [(google.api.field_behavior) = REQUIRED];
+  // The URI of the extension that defines `data`.
+  string extension_uri = 3 [(google.api.field_behavior) = REQUIRED];
+  // The event content. Its schema is defined by the extension.
+  google.protobuf.Struct data = 4 [(google.api.field_behavior) = REQUIRED];
 }
 
 // Represents a successful response for the `ListTaskPushNotificationConfigs`
